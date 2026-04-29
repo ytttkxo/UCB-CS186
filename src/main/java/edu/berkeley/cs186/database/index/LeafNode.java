@@ -146,42 +146,108 @@ class LeafNode extends BPlusNode {
     // See BPlusNode.get.
     @Override
     public LeafNode get(DataBox key) {
-        // TODO(proj2): implement
-
-        return null;
+        // (proj2): implement
+        return this;
     }
 
     // See BPlusNode.getLeftmostLeaf.
     @Override
     public LeafNode getLeftmostLeaf() {
-        // TODO(proj2): implement
-
-        return null;
+        // (proj2): implement
+        return this;
     }
 
     // See BPlusNode.put.
     @Override
     public Optional<Pair<DataBox, Long>> put(DataBox key, RecordId rid) {
-        // TODO(proj2): implement
+        // (proj2): implement
+        if (keys.contains(key)) {
+            throw new BPlusTreeException("Duplicate key");
+        }
+        int index = InnerNode.numLessThan(key, keys);
+        keys.add(index, key);
+        rids.add(index, rid);
 
-        return Optional.empty();
+        int d = metadata.getOrder();
+
+        // Case 1: no overflow
+        if (keys.size() <= 2*d) {
+            sync();
+            return Optional.empty();
+        }
+
+        // Case 2: overflow
+        List<DataBox> rightKeys = new ArrayList<>(keys.subList(d, keys.size()));
+        List<RecordId> rightRids = new ArrayList<>(rids.subList(d, rids.size()));
+
+        // create right sibling node
+        LeafNode rightNode = new LeafNode(metadata, bufferManager, rightKeys, rightRids, rightSibling, treeContext);
+
+        // only keep d-th node
+        keys = new ArrayList<>(keys.subList(0, d));
+        rids = new ArrayList<>(rids.subList(0,d));
+
+        // current node points to new node
+        rightSibling = Optional.of(rightNode.getPage().getPageNum());
+
+        sync();
+
+        // return split key and new node page number
+        return Optional.of(new Pair<>(rightKeys.get(0), rightNode.getPage().getPageNum()));
+
     }
 
     // See BPlusNode.bulkLoad.
     @Override
     public Optional<Pair<DataBox, Long>> bulkLoad(Iterator<Pair<DataBox, RecordId>> data,
             float fillFactor) {
-        // TODO(proj2): implement
+        // (proj2): implement
+        int d = metadata.getOrder();
 
-        return Optional.empty();
+        // goal capacity
+        int maxEntries = (int) Math.ceil(2 * d * fillFactor);
+
+        while (data.hasNext() && keys.size() <= maxEntries) {
+            Pair<DataBox, RecordId> p = data.next();
+            keys.add(p.getFirst());
+            rids.add(p.getSecond());
+        }
+
+        // it does not over the goal capacity
+        if (keys.size() <= maxEntries) {
+            sync();
+            return Optional.empty();
+        }
+
+        // size == maxEntries + 1 -> split
+        // left: maxEntries, right: 1 entry
+        DataBox splitKey = keys.remove(keys.size() - 1);
+        RecordId splitRid = rids.remove(rids.size() - 1);
+
+        List<DataBox> rightKeys = new ArrayList<>();
+        rightKeys.add(splitKey);
+        List<RecordId> rightRids = new ArrayList<>();
+        rightRids.add(splitRid);
+
+        // new right leaf get the previous right sibling
+        LeafNode rightNode = new LeafNode(metadata, bufferManager, rightKeys, rightRids, rightSibling, treeContext);
+
+        rightSibling = Optional.of(rightNode.getPage().getPageNum());
+
+        sync();
+        return Optional.of(new Pair<>(splitKey, rightNode.getPage().getPageNum()));
     }
 
     // See BPlusNode.remove.
     @Override
     public void remove(DataBox key) {
-        // TODO(proj2): implement
-
-        return;
+        // (proj2): implement
+        int index = keys.indexOf(key);
+        if (index != -1) {
+            keys.remove(index);
+            rids.remove(index);
+            sync();
+        }
     }
 
     // Iterators ///////////////////////////////////////////////////////////////
@@ -372,12 +438,29 @@ class LeafNode extends BPlusNode {
      */
     public static LeafNode fromBytes(BPlusTreeMetadata metadata, BufferManager bufferManager,
                                      LockContext treeContext, long pageNum) {
-        // TODO(proj2): implement
+        // (proj2): implement
         // Note: LeafNode has two constructors. To implement fromBytes be sure to
         // use the constructor that reuses an existing page instead of fetching a
         // brand new one.
+        Page page = bufferManager.fetchPage(treeContext, pageNum);
+        Buffer buf = page.getBuffer();
 
-        return null;
+        byte nodeType = buf.get();
+        assert (nodeType == (byte) 1);
+
+        long sibling = buf.getLong();
+        Optional<Long> rightSibling = sibling == -1L ? Optional.empty() : Optional.of(sibling);
+
+        int n = buf.getInt();
+
+        List<DataBox> keys = new ArrayList<>();
+        List<RecordId> rids = new ArrayList<>();
+        for (int i = 0; i < n; ++i) {
+            keys.add(DataBox.fromBytes(buf, metadata.getKeySchema()));
+            rids.add(RecordId.fromBytes(buf));
+        }
+
+        return new LeafNode(metadata, bufferManager, page, keys, rids, rightSibling, treeContext);
     }
 
     // Builtins ////////////////////////////////////////////////////////////////

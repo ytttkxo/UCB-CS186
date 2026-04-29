@@ -80,43 +80,130 @@ class InnerNode extends BPlusNode {
     // See BPlusNode.get.
     @Override
     public LeafNode get(DataBox key) {
-        // TODO(proj2): implement
-
-        return null;
+        //(proj2): implement
+        int index = numLessThanEqual(key, keys);
+        return getChild(index).get(key);
     }
 
     // See BPlusNode.getLeftmostLeaf.
     @Override
     public LeafNode getLeftmostLeaf() {
         assert(children.size() > 0);
-        // TODO(proj2): implement
+        // (proj2): implement
 
-        return null;
+        return getChild(0).getLeftmostLeaf();
     }
 
     // See BPlusNode.put.
     @Override
     public Optional<Pair<DataBox, Long>> put(DataBox key, RecordId rid) {
-        // TODO(proj2): implement
+        // (proj2): implement
 
-        return Optional.empty();
+        // 1. find correct inner node
+        int index = numLessThanEqual(key, keys);
+        Optional<Pair<DataBox,Long>> result = getChild(index).put(key,rid);
+
+        // 2. case1: no split up
+        if (!result.isPresent()) {
+            return Optional.empty();
+        }
+
+        // 3. case2: split up
+        DataBox splitKey = result.get().getFirst();
+        Long newChild = result.get().getSecond();
+
+        // how many keys are less than split key
+        int insertIndex = numLessThanEqual(splitKey,keys);
+        // insert the element in the position at index
+        keys.add(insertIndex, splitKey);
+        // newChild get the data >= split key
+        children.add(insertIndex + 1, newChild);
+
+        // 4. overflow？
+        int d = metadata.getOrder();
+
+        // 4.1 no overflow
+        if (keys.size() <= 2 * d) {
+            sync();
+            return Optional.empty();
+        }
+
+        // 4.2 overflow => split up
+        // keys: first d-th left, d-th up, second d-th right
+        DataBox midKey = keys.get(d);
+        List<DataBox> rightKeys = new ArrayList<>(keys.subList(d + 1, keys.size()));
+        List<Long> rightChildren = new ArrayList<>(children.subList(d + 1, children.size()));
+
+        keys = new ArrayList<>(keys.subList(0,d));
+        children = new ArrayList<>(children.subList(0, d + 1));
+
+        InnerNode rightNode = new InnerNode(metadata, bufferManager, rightKeys, rightChildren, treeContext);
+
+        sync();
+
+        return Optional.of(new Pair<>(midKey, rightNode.getPage().getPageNum()));
+
     }
 
     // See BPlusNode.bulkLoad.
     @Override
     public Optional<Pair<DataBox, Long>> bulkLoad(Iterator<Pair<DataBox, RecordId>> data,
             float fillFactor) {
-        // TODO(proj2): implement
+        // (proj2): implement
+        int d = metadata.getOrder();
 
+        // Inner node bulk load: put data in the most right child
+        // until 1) there are no data anymore 2) inner overflow and split
+        while (data.hasNext()) {
+            int rightmostChildIndex = children.size() - 1;
+            BPlusNode rightmostChild = getChild(rightmostChildIndex);
+
+            // let the most right child try to bulkload
+            Optional<Pair<DataBox, Long>> childSplit = rightmostChild.bulkLoad(data, fillFactor);
+
+            // no split up: this means there are no data anymore
+            // inner structure does not change
+            if (!childSplit.isPresent()) {
+                sync();
+                return Optional.empty();
+            }
+
+            // split up
+            Pair<DataBox, Long> p = childSplit.get();
+            keys.add(p.getFirst());
+            children.add(p.getSecond());
+
+            // no overflow
+            if (keys.size() <= 2 * d) {
+                continue;
+            }
+
+            // overflow(2d+1 keys)
+            DataBox midKey = keys.get(d);
+
+            List<DataBox> rightKeys = new ArrayList<>(keys.subList(d + 1, keys.size()));
+            List<Long> rightChildren = new ArrayList<>(children.subList(d + 1, children.size()));
+
+            keys = new ArrayList<>(keys.subList(0, d));
+            children = new ArrayList<>(children.subList(0, d + 1));
+
+            InnerNode rightNode = new InnerNode(metadata, bufferManager, rightKeys, rightChildren, treeContext);
+
+            sync();
+            return Optional.of(new Pair<>(midKey, rightNode.getPage().getPageNum()));
+        }
+
+        sync();
         return Optional.empty();
     }
 
     // See BPlusNode.remove.
     @Override
     public void remove(DataBox key) {
-        // TODO(proj2): implement
-
-        return;
+        // (proj2): implement
+        int index = numLessThanEqual(key, keys);
+        getChild(index).remove(key);
+        sync();
     }
 
     // Helpers /////////////////////////////////////////////////////////////////
